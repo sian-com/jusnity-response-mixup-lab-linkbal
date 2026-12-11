@@ -53,14 +53,19 @@ MEMBER_COLUMNS = "m.member_id, m.member_code, m.full_name, m.phone, m.email, m.a
 
 
 def authenticate(token: Optional[str]) -> Optional[dict]:
-    """層4（運用層）：毎回 DB で失効していないことを確かめる。プロセス内に確認済みの Cookie を保持しない。"""
+    """層4（運用層）：毎回 DB で失効していないことを確かめる。プロセス内に確認済みの Cookie を保持しない。
+
+    あわせて、発行から SESSION_MAX_AGE 秒を過ぎたセッション（Cookie の期限を延ばしても、サーバー側では
+    発行時刻から数える）と、退会した会員のセッションも受け付けない。
+    """
     if not token:
         return None
     with get_conn() as conn:
         return conn.execute(
             f"SELECT {MEMBER_COLUMNS} FROM lab_sessions s JOIN lab_members m ON m.member_id = s.member_id "
-            "WHERE s.session_sha256 = %s AND s.revoked_at IS NULL",
-            (sha256_hex(token),),
+            "WHERE s.session_sha256 = %s AND s.revoked_at IS NULL "
+            "AND s.issued_at > NOW() - make_interval(secs => %s) AND m.status = 'active'",
+            (sha256_hex(token), SESSION_MAX_AGE),
         ).fetchone()
 
 
@@ -172,7 +177,8 @@ def events_page():
 def login(body: LoginIn):
     with get_conn() as conn:
         member = conn.execute(
-            "SELECT member_id, member_code FROM lab_members WHERE login_link_sha256 = %s", (sha256_hex(body.login_link),)
+            "SELECT member_id, member_code FROM lab_members WHERE login_link_sha256 = %s AND status = 'active'",
+            (sha256_hex(body.login_link),),
         ).fetchone()
         if not member:
             return JSONResponse({"detail": "login_failed"}, status_code=401, headers=PERSONAL_HEADERS)

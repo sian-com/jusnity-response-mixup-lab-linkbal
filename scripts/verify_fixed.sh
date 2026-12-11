@@ -34,6 +34,7 @@ for svc in db api gateway; do
 done
 
 python3 - "$BASE_URL" "$PORT" <<'PY'
+import hashlib
 import json
 import subprocess
 import sys
@@ -211,7 +212,13 @@ if st != 200 or json.loads(body) != {"member_code": "M-1010", "status": "withdra
 status_rows = psql("SELECT member_code || ':' || status FROM lab_members ORDER BY member_id").split()
 if "M-1010:withdrawn" not in status_rows or any(r.endswith(":withdrawn") for r in status_rows if not r.startswith("M-1010:")):
     fail(f"withdraw changed members other than M-1010: {status_rows}")
-print(f"PASS [2]: {checked} concurrent Set-Cookie headers were each the requester's own session (HttpOnly, SameSite=Lax); purchases charged only the requester's own payment label; withdraw affected only M-1010.")
+st, d = me(c10)
+if st != 401 or d != {"detail": "login_required"}:
+    fail(f"the withdrawn member's cookie is still accepted on /api/me: {st} {d}")
+st, body, _ = call("/login", body={"login_link": "demo-login-1010"})
+if st != 401:
+    fail(f"the withdrawn member can still log in: {st} {body[:120]}")
+print(f"PASS [2]: {checked} concurrent Set-Cookie headers were each the requester's own session (HttpOnly, SameSite=Lax); purchases charged only the requester's own payment label; withdraw affected only M-1010, whose cookie and login link are rejected afterwards.")
 
 print("=== [3] Layer 3: the gateway never serves one member's response to another; public page cache still works ===")
 c7, c8 = login(1007), login(1008)
@@ -266,14 +273,48 @@ if published("api") or published("db"):
 gw = published("gateway")
 if list(gw) != ["8080/tcp"] or len(gw["8080/tcp"]) != 1 or gw["8080/tcp"][0].get("HostIp") != "127.0.0.1" or gw["8080/tcp"][0].get("HostPort") != PORT:
     fail(f"gateway is not published strictly on 127.0.0.1:{PORT}: {gw}")
-print("PASS [3]: shared-URL /mypage and /api/me never crossed members (both orders), personal responses are no-store/private and bypass the gateway cache, /events is still cached without Set-Cookie, and only the gateway is published on 127.0.0.1.")
+
+
+def networks_internal(service):
+    cid = subprocess.run(["docker", "compose", "ps", "-q", service], capture_output=True, text=True, timeout=60).stdout.strip()
+    out = subprocess.run(["docker", "inspect", "-f", "{{json .NetworkSettings.Networks}}", cid], capture_output=True, text=True, timeout=60)
+    if not cid or out.returncode != 0:
+        fail(f"docker inspect failed for {service}")
+    names = list((json.loads(out.stdout) or {}).keys())
+    flags = {}
+    for name in names:
+        q = subprocess.run(["docker", "network", "inspect", "-f", "{{.Internal}}", name], capture_output=True, text=True, timeout=60)
+        if q.returncode != 0:
+            fail(f"docker network inspect failed for {name}")
+        flags[name] = q.stdout.strip() == "true"
+    return flags
+
+
+for svc in ("api", "db"):
+    flags = networks_internal(svc)
+    if not flags or not all(flags.values()):
+        fail(f"{svc} is attached to a network that is not internal-only: {flags}")
+print("PASS [3]: shared-URL /mypage and /api/me never crossed members (both orders), personal responses are no-store/private and bypass the gateway cache, /events is still cached without Set-Cookie, only the gateway is published on 127.0.0.1, and api/db sit only on internal networks.")
 
 print("=== [4] Layer 4: 'ops revoke-all' invalidates every existing cookie immediately; re-login works ===")
 c9 = login(1009)
 st, d = me(c9)
 if st != 200 or d.get("member_code") != "M-1009":
     fail(f"M-1009's cookie did not work before revocation (positive control): {st} {d}")
-orders_before = int(psql("SELECT count(*) FROM lab_orders WHERE member_id = 1009"))
+# セッションの有効期限：発行から1時間を過ぎたセッションは、Cookie の期限を延ばしていても拒否される
+c4_old = login(1004)
+if me(c4_old)[0] != 200:
+    fail("a fresh M-1004 session did not work (positive control for expiry)")
+sha = hashlib.sha256(c4_old.split("=", 1)[1].encode("utf-8")).hexdigest()
+psql(f"UPDATE lab_sessions SET issued_at = NOW() - interval '61 minutes' WHERE session_sha256 = '{sha}'")
+st, d = me(c4_old)
+if st != 401:
+    fail(f"a session issued more than 1 hour ago is still accepted: {st} {d}")
+st, d = me(cookies[1004])
+if st != 200 or d.get("member_code") != "M-1004":
+    fail(f"expiring one session affected another session of M-1004: {st} {d}")
+print("PASS [4a]: a session issued more than 1 hour ago is rejected, while a newer session of the same member still works.")
+
 p = subprocess.run(["docker", "compose", "exec", "-T", "api", "python", "-m", "ops", "revoke-all"], capture_output=True, text=True, timeout=60)
 out = p.stdout.strip()
 if p.returncode != 0 or not out.startswith("revoked_sessions=") or int(out.split("=", 1)[1]) < 1:
@@ -281,17 +322,18 @@ if p.returncode != 0 or not out.startswith("revoked_sessions=") or int(out.split
 active = psql("SELECT count(*) FROM lab_sessions WHERE revoked_at IS NULL")
 if active != "0":
     fail(f"{active} session(s) remain active in lab_sessions after revoke-all")
+orders_total_before = int(psql("SELECT count(*) FROM lab_orders"))
 for n, ck in [(1009, c9)] + [(n, cookies[n]) for n in users]:
     st, d = me(ck)
     if st != 401 or d != {"detail": "login_required"}:
         fail(f"revoked cookie of M-{n} still accepted on /api/me: {st} {d}")
-st, body, _ = call(f"/mypage?r={uuid.uuid4().hex}", c9)
-if st != 401 or NAMES[1009] in body:
-    fail(f"revoked cookie still opens /mypage: {st}")
-st, body, _ = call("/api/purchase", c9, {"event_code": "EV-01"})
-if st != 401:
-    fail(f"revoked cookie still purchases: {st} {body[:120]}")
-if int(psql("SELECT count(*) FROM lab_orders WHERE member_id = 1009")) != orders_before:
+    st, body, _ = call(f"/mypage?r={uuid.uuid4().hex}", ck)
+    if st != 401 or NAMES[n] in body:
+        fail(f"revoked cookie of M-{n} still opens /mypage: {st}")
+    st, body, _ = call("/api/purchase", ck, {"event_code": "EV-01"})
+    if st != 401:
+        fail(f"revoked cookie of M-{n} still purchases: {st} {body[:120]}")
+if int(psql("SELECT count(*) FROM lab_orders")) != orders_total_before:
     fail("an order was created with a revoked cookie")
 c9b = login(1009)
 st, d = me(c9b)
@@ -300,7 +342,7 @@ if st != 200 or d.get("member_code") != "M-1009":
 st, body, _ = call("/api/purchase", c9b, {"event_code": "EV-01"})
 if st != 200 or json.loads(body).get("payment_label") != LABELS[1009]:
     fail(f"purchase after re-login failed: {st} {body[:120]}")
-print(f"PASS [4]: ops reported '{out}', 0 active sessions remain, 7 revoked cookies were rejected with 401 (api/me, mypage, purchase), and re-login + purchase work.")
+print(f"PASS [4]: ops reported '{out}', 0 active sessions remain, each of the 7 revoked cookies was rejected with 401 on /api/me, /mypage and /api/purchase with no new orders, and re-login + purchase work.")
 PY
 
 echo "=== [5] Automated check for shared per-request state (scripts/check_shared_state.py) ==="

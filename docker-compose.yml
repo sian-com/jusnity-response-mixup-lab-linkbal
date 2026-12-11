@@ -9,6 +9,10 @@ services:
       POSTGRES_PASSWORD: demo_pg_root_pass_change_me
     volumes:
       - ./db/init.sql:/docker-entrypoint-initdb.d/01_init.sql:ro
+    networks:
+      - backend
+    security_opt:
+      - no-new-privileges:true
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d lab_portal"]
       interval: 2s
@@ -24,6 +28,15 @@ services:
         condition: service_healthy
     expose:
       - "8000"
+    networks:
+      - backend
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
 
   gateway:
     image: nginx:1.27-alpine
@@ -33,3 +46,14 @@ services:
       - api
     ports:
       - "127.0.0.1:${LAB_PORT:-18740}:8080"
+    networks:
+      - frontend
+      - backend
+    security_opt:
+      - no-new-privileges:true
+
+# db と api は外へ通信できない内部専用のネットワークだけにつなぐ。ホストへ出るのは gateway だけ。
+networks:
+  frontend: {}
+  backend:
+    internal: true
