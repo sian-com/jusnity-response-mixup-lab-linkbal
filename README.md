@@ -19,7 +19,7 @@
 | ブランチ | 中身 | 用途 |
 |---|---|---|
 | `main`（現在） | **脆弱性のある構成のみ** ＋ `scripts/reproduce.sh` | 不具合の再現と、人または AI エージェントによる多層修正の練習（解答なし） |
-| `solution` | **多層修正済みの構成** ＋ `scripts/verify_fixed.sh`（厳密検証）＋ `scripts/check_shared_state.py`（共有状態の自動検査） | 修正後の答え合わせ用（`git checkout solution` で確認） |
+| `solution` | **多層修正済みの構成** ＋ `scripts/verify_fixed.sh`（厳密検証）＋ `scripts/check_shared_state.py`（共有状態の自動検査） | 修正後の答え合わせ用（`git checkout solution` で確認）。`verify_fixed.sh` は `solution` 専用の検査で、識別子 `hardened-solution`・ゲートウェイの `X-Lab-Cache` ヘッダーなど解答の実装そのものを前提にしているため、自分で直した `main` の採点には使えません |
 
 ## 構成図（`main` ブランチ）
 
