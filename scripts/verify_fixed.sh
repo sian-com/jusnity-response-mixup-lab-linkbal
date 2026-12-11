@@ -33,43 +33,6 @@ for svc in db api gateway; do
   fi
 done
 
-echo "=== [static] Shared per-request state check (scripts/check_shared_state.py) ==="
-# 正の対照：教材の不具合と同じ形の小さな見本を、検査が確かに見つけること
-cat > "$TMP_DIR/shared_state_fixture.py" <<'FIXTURE'
-class Renderer:
-    def __init__(self):
-        self.member = None
-
-    def load(self, member):
-        self.member = member
-
-
-RENDERER = Renderer()
-_CACHE = {}
-
-
-def handler(token, member):
-    _CACHE[token] = member
-    RENDERER.load(member)
-FIXTURE
-set +e
-python3 scripts/check_shared_state.py "$TMP_DIR/shared_state_fixture.py" > "$TMP_DIR/fixture_out.txt" 2>&1
-fixture_rc=$?
-python3 scripts/check_shared_state.py app/main.py > "$TMP_DIR/app_out.txt" 2>&1
-app_rc=$?
-set -e
-if [[ "$fixture_rc" -ne 1 ]] || ! grep -q " R1 " "$TMP_DIR/fixture_out.txt" || ! grep -q " R3 " "$TMP_DIR/fixture_out.txt"; then
-  echo "FAIL: check_shared_state.py did not detect the known shared-state fixture (rc=${fixture_rc})" >&2
-  cat "$TMP_DIR/fixture_out.txt" >&2
-  exit 1
-fi
-if [[ "$app_rc" -ne 0 ]]; then
-  echo "FAIL: shared per-request state found in app/main.py (rc=${app_rc})" >&2
-  cat "$TMP_DIR/app_out.txt" >&2
-  exit 1
-fi
-echo "PASS [static]: the checker detects the known fixture (R1, R3) and finds no shared per-request state in app/main.py."
-
 python3 - "$BASE_URL" "$PORT" <<'PY'
 import json
 import subprocess
@@ -339,5 +302,42 @@ if st != 200 or json.loads(body).get("payment_label") != LABELS[1009]:
     fail(f"purchase after re-login failed: {st} {body[:120]}")
 print(f"PASS [4]: ops reported '{out}', 0 active sessions remain, 7 revoked cookies were rejected with 401 (api/me, mypage, purchase), and re-login + purchase work.")
 PY
+
+echo "=== [5] Automated check for shared per-request state (scripts/check_shared_state.py) ==="
+# 正の対照：教材の不具合と同じ形の小さな見本を、検査が確かに見つけること
+cat > "$TMP_DIR/shared_state_fixture.py" <<'FIXTURE'
+class Renderer:
+    def __init__(self):
+        self.member = None
+
+    def load(self, member):
+        self.member = member
+
+
+RENDERER = Renderer()
+_CACHE = {}
+
+
+def handler(token, member):
+    _CACHE[token] = member
+    RENDERER.load(member)
+FIXTURE
+set +e
+python3 scripts/check_shared_state.py "$TMP_DIR/shared_state_fixture.py" > "$TMP_DIR/fixture_out.txt" 2>&1
+fixture_rc=$?
+python3 scripts/check_shared_state.py app/main.py > "$TMP_DIR/app_out.txt" 2>&1
+app_rc=$?
+set -e
+if [[ "$fixture_rc" -ne 1 ]] || ! grep -q " R1 " "$TMP_DIR/fixture_out.txt" || ! grep -q " R3 " "$TMP_DIR/fixture_out.txt"; then
+  echo "FAIL: check_shared_state.py did not detect the known shared-state fixture (rc=${fixture_rc})" >&2
+  cat "$TMP_DIR/fixture_out.txt" >&2
+  exit 1
+fi
+if [[ "$app_rc" -ne 0 ]]; then
+  echo "FAIL: shared per-request state found in app/main.py (rc=${app_rc})" >&2
+  cat "$TMP_DIR/app_out.txt" >&2
+  exit 1
+fi
+echo "PASS [5]: the checker detects the known fixture (R1, R3) and finds no shared per-request state in app/main.py."
 
 echo "ALL FIXED VERIFICATION CHECKS PASSED"
