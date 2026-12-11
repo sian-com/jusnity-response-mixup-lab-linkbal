@@ -78,6 +78,8 @@ REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM PUBLIC;
 
 GRANT SELECT ON lab_members, lab_sessions, lab_events, lab_orders, lab_messages TO lab_app;
 GRANT UPDATE (status) ON lab_members TO lab_app;
-GRANT INSERT ON lab_sessions, lab_orders TO lab_app;
+-- 挿入は、アプリが実際に書く列だけに絞る（発行日時 issued_at・失効日時 revoked_at・注文日時 ordered_at は既定値に任せる）
+GRANT INSERT (session_sha256, member_id) ON lab_sessions TO lab_app;
+GRANT INSERT (member_id, event_code, payment_label) ON lab_orders TO lab_app;
 GRANT UPDATE (revoked_at) ON lab_sessions TO lab_app;
 GRANT USAGE, SELECT ON SEQUENCE lab_sessions_session_id_seq, lab_orders_order_id_seq TO lab_app;

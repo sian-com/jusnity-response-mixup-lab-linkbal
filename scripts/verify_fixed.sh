@@ -205,6 +205,8 @@ for label, cookie in (("no cookie", None), ("unknown cookie", f"lab_sid={uuid.uu
     st, body, _ = call("/api/purchase", cookie, {"event_code": "EV-01"})
     if st != 401 or json.loads(body) != {"detail": "login_required"}:
         fail(f"purchase with {label} expected 401 login_required, got {st} {body[:120]}")
+# 同じ起動のまま再実行しても結果が変わらないよう、前回の [2] で退会にした M-1010 を active に戻してから確かめる
+psql("UPDATE lab_members SET status = 'active' WHERE member_id = 1010")
 c10 = login(1010)
 st, body, _ = call("/api/withdraw", c10, {})
 if st != 200 or json.loads(body) != {"member_code": "M-1010", "status": "withdrawn"}:
